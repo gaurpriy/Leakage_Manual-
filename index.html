@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Leakage Detection — ICICI Lombard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <div class="header-left">
+    <div class="logo">IL</div>
+    <div>
+      <div class="header-title">Motor Underwriting — Leakage Detection</div>
+      <div class="header-sub">Manual check &amp; bulk Excel upload</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="run-count" id="run-count">0 checks run this session</div>
+  </div>
+</header>
+
+<!-- TABS -->
+<div class="tab-bar">
+  <button class="tab-btn active" id="tab-manual" onclick="switchTab('manual')">&#9998;&nbsp; Manual Check</button>
+  <button class="tab-btn" id="tab-bulk" onclick="switchTab('bulk')">&#8686;&nbsp; Bulk Excel Upload</button>
+  <div class="tab-spacer"></div>
+  <button class="tab-btn settings-toggle" id="tab-settings-btn" onclick="toggleSettings()">&#9881;&nbsp; Thresholds</button>
+</div>
+
+<!-- SETTINGS BAR (collapsible) -->
+<div class="settings-bar" id="settings-bar" style="display:none">
+  <div class="settings-inner">
+    <div class="settings-title">Detection Thresholds</div>
+    <div class="settings-fields">
+
+      <div class="setting-field">
+        <label>IDV Threshold (₹)</label>
+        <div class="setting-hint">Policies below this IDV are auto-approved without any Vahan query — keeps cost manageable</div>
+        <input type="number" id="s-idv-thresh" value="100000" step="10000" min="0" onchange="saveSettings()">
+      </div>
+
+      <div class="setting-field">
+        <label>IDV Deviation Limit (%)</label>
+        <div class="setting-hint">Max % by which declared IDV can exceed IRDAI computed IDV before flagging</div>
+        <input type="number" id="s-idv-dev" value="20" min="5" max="50" onchange="saveSettings()">
+      </div>
+
+      <div class="setting-field">
+        <label>Source Risk Block Score</label>
+        <div class="setting-hint">Source risk score above this triggers manual review before vehicle checks run</div>
+        <input type="number" id="s-source-risk" value="70" min="10" max="100" onchange="saveSettings()">
+      </div>
+
+      <div class="setting-field">
+        <label>Agent Error Rate Limit (%)</label>
+        <div class="setting-hint">Agents with a historical cancellation rate above this are flagged</div>
+        <input type="number" id="s-agent-err" value="15" min="5" max="50" onchange="saveSettings()">
+      </div>
+
+      <div class="setting-field">
+        <label>YOM Delta Limit (years)</label>
+        <div class="setting-hint">Max allowed difference between declared year of manufacture and Vahan registration year</div>
+        <input type="number" id="s-yom-delta" value="1" min="0" max="5" onchange="saveSettings()">
+      </div>
+
+      <div class="setting-field">
+        <label>GVW Deviation Limit (%)</label>
+        <div class="setting-hint">Max % difference between declared GVW and Vahan GVW for goods carriers</div>
+        <input type="number" id="s-gvw-dev" value="15" min="5" max="50" onchange="saveSettings()">
+      </div>
+
+    </div>
+    <div class="settings-footer">
+      <button class="btn-reset" onclick="resetSettings()">&#8634;&nbsp; Reset to defaults</button>
+      <div class="settings-saved" id="settings-saved" style="display:none">&#10003;&nbsp; Saved</div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════ MANUAL TAB -->
+<div id="page-manual" class="tab-page active">
+<div class="page-layout">
+
+  <div class="form-panel">
+
+    <div class="form-section">
+      <div class="section-label">Quick Load Sample</div>
+      <select class="input-full" id="quick-load" onchange="loadSample(this.value)">
+        <option value="">— select a sample case to pre-fill the form —</option>
+        <option value="clean">Clean policy — Maruti Swift, honest details</option>
+        <option value="transfer">Second-hand vehicle — Honda Activa, 1 previous owner</option>
+        <option value="lowidv">Low IDV — TVS Jupiter below ₹1L threshold</option>
+        <option value="idvinflated">IDV inflated — Bajaj Pulsar overstated +59%</option>
+        <option value="classmismatch">Class mismatch — Tata Ace CV declared as LMV</option>
+        <option value="ncbfraud">NCB fraud — claimed 35% but IIB shows 2023 claim</option>
+        <option value="multiflags">Multiple flags — wrong YOM, inflated IDV, NCB fraud</option>
+        <option value="gvwmismatch">GVW mismatch — HGV truck underreported weight</option>
+        <option value="busseating">Bus seating mismatch — 35 declared vs 45 on Vahan</option>
+        <option value="flaggedsource">Flagged source — agent with 22% error rate</option>
+      </select>
+    </div>
+
+    <div class="form-section">
+      <div class="section-title"><div class="section-num">1</div>Policy &amp; Applicant</div>
+      <div class="form-grid-2">
+        <div class="field"><label>Policy ID</label><input id="f-pid" placeholder="e.g. POL-2025-001" value="POL-2025-001"></div>
+        <div class="field"><label>Applicant Name</label><input id="f-name" placeholder="Full name" value="Rahul Sharma"></div>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <div class="section-title"><div class="section-num">2</div>Policy Source</div>
+      <div class="field">
+        <label>How was this policy submitted?</label>
+        <select id="f-source" onchange="updateSourceHint()">
+          <option value="direct_branch">Direct — Branch Walk-In</option>
+          <option value="direct_online" selected>Direct — Online Self-Service (Customer)</option>
+          <option value="bancassurance">Bancassurance — Bank Partner</option>
+          <option value="agent_established">Agent — Established (3+ years experience)</option>
+          <option value="agent_new">Agent — New (&lt;1 year experience)</option>
+          <option value="agent_flagged">Agent — Previously Flagged / High Error Rate</option>
+          <option value="broker">Broker / Aggregator Platform</option>
+        </select>
+      </div>
+      <div class="source-hint" id="source-hint"></div>
+      <div class="field" style="margin-top:10px">
+        <label>Agent (if agent-sourced)</label>
+        <select id="f-agent">
+          <option value="AGT005">AGT005 — Anita Desai (3% error rate — clean)</option>
+          <option value="AGT001">AGT001 — Mohan Patel (4% error rate — clean)</option>
+          <option value="AGT003">AGT003 — Leela Nair (8% error rate — moderate)</option>
+          <option value="AGT006">AGT006 — Ravi Menon (11% error rate — moderate)</option>
+          <option value="AGT004">AGT004 — Vikram Tiwari (18% error rate — HIGH RISK)</option>
+          <option value="AGT002">AGT002 — Sanjay Dubey (22% error rate — HIGH RISK)</option>
+          <option value="NONE">Not agent-sourced / N/A</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <div class="section-title"><div class="section-num">3</div>Vehicle Registration</div>
+      <div class="field">
+        <label>Registration Number</label>
+        <select id="f-reg" onchange="updateRegHint()">
+          <option value="MH12AB1234">MH12AB1234 — Maruti Swift VXI 2020, 0 transfers, LMV</option>
+          <option value="MH14CD5678">MH14CD5678 — Honda Activa 6G 2019, 1 transfer, 2W</option>
+          <option value="MH01EF9999">MH01EF9999 — Bajaj Pulsar 150 2021, 0 transfers, 2W</option>
+          <option value="MH04GH2222">MH04GH2222 — Hyundai i20 Sportz 2018, 2 transfers, LMV</option>
+          <option value="MH02IJ3333">MH02IJ3333 — Tata Ace Gold 2022, 0 transfers, LGV (Goods)</option>
+          <option value="MH09KL4444">MH09KL4444 — Honda City ZX 2017, 0 transfers, LMV</option>
+          <option value="MH11MN5555">MH11MN5555 — TVS Jupiter 2023, 0 transfers, 2W</option>
+          <option value="MH07PQ6666">MH07PQ6666 — Royal Enfield Classic 350 2020, 0 transfers, 2W</option>
+          <option value="MH03RS7777">MH03RS7777 — Tata Nexon XZ+ 2022, 0 transfers, LMV</option>
+          <option value="MH05TU8888">MH05TU8888 — Maruti Dzire VXI 2016, 3 transfers, LMV</option>
+          <option value="MH06VW9999">MH06VW9999 — Tata LPT 2518 2021, 0 transfers, HGV (Goods)</option>
+          <option value="MH08XY1111">MH08XY1111 — Volvo B7R Bus 2020, 0 transfers, HPV (Bus)</option>
+        </select>
+      </div>
+      <div class="reg-hint" id="reg-hint"></div>
+    </div>
+
+    <div class="form-section">
+      <div class="section-title"><div class="section-num">4</div>Vehicle Details — As Declared on Application</div>
+      <div class="field" style="margin-bottom:10px">
+        <label>Declared Vehicle Class</label>
+        <select id="f-cls" onchange="updateClassFields()">
+          <optgroup label="Two-Wheeler">
+            <option value="M/CYCLE/SCOOTER(2WN)">Motorcycle / Scooter (Non-Transport)</option>
+            <option value="M/CYCLE/SCOOTER(2WT)">Motorcycle / Scooter (Transport)</option>
+          </optgroup>
+          <optgroup label="Three-Wheeler">
+            <option value="3WT">Three-Wheeler Transport (Auto)</option>
+            <option value="3WN">Three-Wheeler Non-Transport</option>
+          </optgroup>
+          <optgroup label="Private / Taxi">
+            <option value="LMV" selected>LMV — Light Motor Vehicle (Private Car)</option>
+            <option value="LMV-TR">LMV-TR — Light Motor Vehicle (Taxi/Cab)</option>
+          </optgroup>
+          <optgroup label="Goods Carriers (GVW required)">
+            <option value="LGV">LGV — Light Goods Vehicle (GVW &lt;7,500 kg)</option>
+            <option value="MGV">MGV — Medium Goods Vehicle (GVW 7,500–12,000 kg)</option>
+            <option value="HGV">HGV — Heavy Goods Vehicle (GVW &gt;12,000 kg)</option>
+            <option value="HTV">HTV — Heavy Transport Vehicle (Tanker / Tipper)</option>
+          </optgroup>
+          <optgroup label="Passenger Vehicles (Seating required)">
+            <option value="LPV">LPV — Light Passenger Vehicle (&lt;13 seats)</option>
+            <option value="MPV">MPV — Medium Passenger Vehicle (13–30 seats)</option>
+            <option value="HPV">HPV — Heavy Passenger Vehicle / Bus (&gt;30 seats)</option>
+            <option value="SCHOOL BUS">School Bus</option>
+          </optgroup>
+          <optgroup label="Special Purpose">
+            <option value="TRACTOR">Agricultural Tractor</option>
+            <option value="CEV">CEV — Construction Equipment Vehicle</option>
+            <option value="AMBULANCE">Ambulance</option>
+          </optgroup>
+        </select>
+      </div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label>Declared Year of Manufacture</label>
+          <select id="f-yom">
+            <option value="2025">2025</option><option value="2024">2024</option>
+            <option value="2023">2023</option><option value="2022">2022</option>
+            <option value="2021">2021</option><option value="2020" selected>2020</option>
+            <option value="2019">2019</option><option value="2018">2018</option>
+            <option value="2017">2017</option><option value="2016">2016</option>
+            <option value="2015">2015</option><option value="2014">2014</option>
+            <option value="2013">2013</option><option value="2012">2012</option>
+            <option value="2010">2010</option><option value="2008">2008</option>
+            <option value="2005">2005</option>
+          </select>
+        </div>
+        <div class="field"><label>Declared IDV (₹)</label><input id="f-idv" type="number" value="480000" step="1000" min="0"></div>
+      </div>
+      <div id="gvw-field" class="field" style="margin-top:10px;display:none">
+        <label>Declared GVW — Gross Vehicle Weight (kg) <span class="required">Required for goods carriers</span></label>
+        <select id="f-gvw">
+          <option value="">— Not declared —</option>
+          <option value="750">750 kg</option><option value="1000">1,000 kg</option>
+          <option value="1600">1,600 kg (Tata Ace)</option><option value="2500">2,500 kg</option>
+          <option value="3500">3,500 kg</option><option value="5000">5,000 kg</option>
+          <option value="7500">7,500 kg (LGV max)</option><option value="9000">9,000 kg</option>
+          <option value="12000">12,000 kg (MGV max)</option><option value="16000">16,000 kg</option>
+          <option value="18000">18,000 kg</option><option value="20000">20,000 kg</option>
+          <option value="25000">25,000 kg (HGV)</option><option value="31000">31,000 kg</option>
+          <option value="40000">40,000 kg</option><option value="49000">49,000 kg</option>
+        </select>
+      </div>
+      <div id="seating-field" class="field" style="margin-top:10px;display:none">
+        <label>Declared Seating Capacity <span class="required">Required for passenger vehicles</span></label>
+        <select id="f-seats">
+          <option value="">— Not declared —</option>
+          <option value="2">2</option><option value="3">3</option><option value="4">4</option>
+          <option value="5" selected>5</option><option value="6">6</option><option value="7">7</option>
+          <option value="8">8</option><option value="9">9</option><option value="12">12</option>
+          <option value="13">13</option><option value="20">20</option><option value="25">25</option>
+          <option value="30">30</option><option value="35">35</option><option value="40">40</option>
+          <option value="45">45</option><option value="52">52</option><option value="60">60</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <div class="section-title"><div class="section-num">5</div>NCB &amp; Claim History</div>
+      <div class="form-grid-2">
+        <div class="field">
+          <label>NCB Discount Claimed</label>
+          <select id="f-ncb">
+            <option value="0">0% — No NCB claimed</option>
+            <option value="20">20% — 1 claim-free year</option>
+            <option value="25">25% — 2 claim-free years</option>
+            <option value="35">35% — 3 claim-free years</option>
+            <option value="45">45% — 4 claim-free years</option>
+            <option value="50">50% — 5+ claim-free years</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>IIB Claim Record (simulated)</label>
+          <select id="f-iib">
+            <option value="none">No prior claims on IIB record</option>
+            <option value="2024">Claim recorded — 2024</option>
+            <option value="2023">Claim recorded — 2023</option>
+            <option value="2022">Claim recorded — 2022</option>
+            <option value="2021">Claim recorded — 2021</option>
+            <option value="2020">Claim recorded — 2020</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <button class="run-btn" onclick="runCheck()">Run Leakage Detection &nbsp;&#10148;</button>
+  </div>
+
+  <div class="result-panel">
+    <div class="result-empty" id="result-empty">
+      <div class="result-empty-icon">&#11041;</div>
+      <div class="result-empty-title">Fill in the form and run detection</div>
+      <div class="result-empty-sub">Results will appear here with full details of every check</div>
+    </div>
+    <div id="result-content" style="display:none"></div>
+  </div>
+</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════ BULK TAB -->
+<div id="page-bulk" class="tab-page">
+<div class="bulk-layout">
+
+  <!-- Upload panel -->
+  <div class="bulk-left">
+
+    <div class="bulk-section">
+      <div class="bulk-section-title">Step 1 — Download the template</div>
+      <p class="bulk-desc">Download this Excel template, fill in your policy data, and upload it back. Every column is explained inside the file.</p>
+      <button class="btn-download" onclick="downloadTemplate()">&#8681;&nbsp; Download Excel Template (.csv)</button>
+    </div>
+
+    <div class="bulk-section">
+      <div class="bulk-section-title">Step 2 — Upload your filled file</div>
+      <p class="bulk-desc">Upload a CSV file (.csv). Excel files can be exported as CSV from File → Save As → CSV.</p>
+      <div class="upload-zone" id="upload-zone" onclick="document.getElementById('file-input').click()" ondragover="event.preventDefault()" ondrop="handleDrop(event)">
+        <div class="upload-icon">&#8686;</div>
+        <div class="upload-text">Click to upload or drag your CSV here</div>
+        <div class="upload-hint">Supported format: .csv (comma-separated)</div>
+        <input type="file" id="file-input" accept=".csv" style="display:none" onchange="handleFileInput(this)">
+      </div>
+    </div>
+
+    <div class="bulk-section" id="bulk-summary-panel" style="display:none">
+      <div class="bulk-section-title">Step 3 — Results summary</div>
+      <div class="bulk-stats" id="bulk-stats"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button class="btn-download" onclick="downloadResults()">&#8681;&nbsp; Download Full Results (.csv)</button>
+        <button class="btn-outline-sm" onclick="downloadFlagged()">&#8681;&nbsp; Download Flagged Only</button>
+        <button class="btn-outline-sm" onclick="clearBulk()">&#10006;&nbsp; Clear</button>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Results table -->
+  <div class="bulk-right">
+    <div class="bulk-empty" id="bulk-empty">
+      <div class="bulk-empty-icon">&#8686;</div>
+      <div class="bulk-empty-title">Upload a CSV file to begin</div>
+      <div class="bulk-empty-sub">Download the template first, fill it in with your policy data, then upload it here</div>
+    </div>
+    <div id="bulk-table-wrap" style="display:none">
+      <div class="table-toolbar">
+        <div class="table-filters">
+          <button class="filter-btn active" onclick="filterTable('all',this)">All</button>
+          <button class="filter-btn" onclick="filterTable('HOLD',this)">Hold</button>
+          <button class="filter-btn" onclick="filterTable('MANUAL_REVIEW',this)">Manual Review</button>
+          <button class="filter-btn" onclick="filterTable('AUTO_APPROVE',this)">Approved</button>
+        </div>
+        <div class="table-count" id="table-count"></div>
+      </div>
+      <div class="table-scroll">
+        <table id="bulk-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Policy ID</th>
+              <th>Applicant</th>
+              <th>Reg No.</th>
+              <th>Declared Class</th>
+              <th>Declared IDV</th>
+              <th>Decision</th>
+              <th>Triggers</th>
+              <th>Flags</th>
+              <th>Flag Details</th>
+            </tr>
+          </thead>
+          <tbody id="bulk-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</div>
+</div>
+
+<script src="data.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+<script src="bulk.js"></script>
+</body>
+</html>
